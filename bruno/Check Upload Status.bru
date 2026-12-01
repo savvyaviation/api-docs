@@ -5,15 +5,23 @@ meta {
 }
 
 get {
-  url: {{HOST}}/upload_status/{{file_id}}/?token={{token}}
+  url: {{HOST}}/upload_status/{{file_id}}/
   body: none
-  auth: none
+  auth: bearer
 }
 
-params:query {
+auth:bearer {
   token: {{token}}
 }
 
 vars:pre-request {
-  file_id: 
+  file_id:
+}
+
+docs {
+  title: "Check Upload Status"
+  description: |-
+    Check the processing status of an engine data file uploaded with Request Upload URL.
+    The token goes in an "Authorization: Bearer" header. It needs the engine_data_upload
+    permission and must cover the file's aircraft.
 }

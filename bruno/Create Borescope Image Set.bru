@@ -21,3 +21,13 @@ vars:pre-request {
   aircraft_id: 
   inspection_date: 2025-06-15
 }
+
+docs {
+  title: "Create Borescope Image Set"
+  description: |-
+    Create a new borescope image set. The token needs the borescope_upload permission
+    and must cover the aircraft.
+
+    Optional fields: inspection_date and hobbs_hours. Savvy names the image set from them.
+    No other field is read. Each call creates a new image set.
+}

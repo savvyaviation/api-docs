@@ -32,6 +32,7 @@ docs {
   description: |-
     Submit a completed borescope image set for analysis. This transitions the image set
     status from "in_progress" to "analysis_requested" and creates a support ticket.
+    The token needs the borescope_analysis permission.
     
     Required fields:
     - subject: Ticket subject line
@@ -40,6 +41,6 @@ docs {
     - borescope_image_set_id: The specific image set to analyze
     
     Optional fields:
-    - priority: Ticket priority
-    - priority_explanation: Why this priority was chosen
+    - priority: N (normal, the default) or U (urgent)
+    - priority_explanation: Why this priority was chosen, at most 255 characters
 }

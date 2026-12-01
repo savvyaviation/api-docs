@@ -9,37 +9,88 @@ It is not desirable for a user to provide their SavvyAviation credentials (i.e. 
 - Give the application full access to their account
 - Make it impossible to easily revoke access from that application
 
-To get around this, Savvy provides a mechanism for users to create authentication tokens. Applications in possession of these tokens can perform the following actions:
+Instead, the user creates an API token and gives it to the application. Every request in this document carries a token.
 
-1. Retrieve the IDs and registrations of that user's aircraft
-2. Upload files to a given aircraft ID
+### What a token allows
 
-To obtain a token, a user needs to perform the following steps:
+A token acts as the user who created it. Savvy does not know or track which application holds it. Each token carries two limits that the user chooses when creating it:
+
+**Permissions.** Either "everything", or a list of these:
+
+| Permission | Allows |
+|---|---|
+| `engine_data_upload` | [Uploading engine data](#file-upload-api) and checking its upload status. |
+| `borescope_upload` | Listing borescope image sets, creating them and uploading images to them ([steps 2 to 5](#2-get-borescope-image-sets-for-aircraft) of the borescope API). |
+| `borescope_analysis` | [Requesting borescope analysis](#6-request-analysis) on an image set. |
+
+[Get Aircraft](#get-aircraft-endpoint) works with every token, whatever its permissions.
+
+**Aircraft.** Either "all aircraft I have access to", or a list of specific aircraft. "All aircraft" includes aircraft the user gains access to later. A specific list is fixed: aircraft added to the account later are not on it.
+
+"Everything" also includes permissions Savvy adds later. A token with a list of permissions gets only those.
+
+Savvy checks both limits, and the user's own access, on every request. If the user loses access to an aircraft (for example, a co-owner is removed), the token stops working for that aircraft, even if it is on the token's list. A token never allows more than the user can do in Savvy: for example, engine data can be uploaded only to aircraft the user owns.
+
+A request the token does not allow is refused with 403. Each endpoint reports errors in its own format: see [Get Aircraft](#get-aircraft-endpoint), [Upload errors](#upload-errors) and the borescope [Errors](#errors).
+
+### Creating a token in Savvy
 
 1. Log into [SavvyAviation](https://apps.savvyaviation.com/)
-2. On the main menu select "Account", then "3rd Party Apps"
-3. At the bottom of the page, type in a name for the token. For example, the name could be the name of the app they will use this token with
-4. Click on "Save"
-5. Copy-paste the token and enter it to the appropriate application
+2. Open "Account", then "API Access" (under "Connections")
+3. Under "Create a token", type a name for the token, for example the name of the app it is for
+4. Choose what the token may do and which aircraft it covers
+5. Click "Create Token"
+6. Copy the token and enter it into the application
 
-## Mobile Integration
+The same page lists the user's tokens with their permissions, aircraft, creation date and the date each was last used, and lets the user revoke them.
 
-SavvyAviation provides a mechanism to allow for the automatic generation of these tokens. An app would issue an HTTP GET with two parameters:
+### Requesting a token from your app
 
-- One indicating the URL schema of the mobile application
-- Another one indicating the name of the app
+Rather than asking the user to copy a token, an app can send the user to a token request link. The user signs in to Savvy if needed, reviews the request, and Savvy sends the new token back to the app.
 
-This would redirect them to the SavvyAviation web-site where (after logging in, if necessary) they would just confirm the creating of the token with a single tap and then the web-site would redirect them back to a URL (based on the provided schema) that would re-open the app and provide the token, thus eliminating most steps.
+```text
+https://apps.savvyaviation.com/account/request-api-token/?app_name=MyAwesomeApp&callback_url=myawesomeapp://savvy-token&scope=borescope_upload,borescope_analysis&registration_no=N12345&state=8f3a2c
+```
 
-`https://apps.savvyaviation.com/account/request-api-token/?app_name=MyAwesomeMobileApp&callback_url=myawesomeapp://`
+| Parameter | Required | Description |
+|---|---|---|
+| `app_name` | yes | Your app's name, at most 80 characters. The page shows it to the user and it becomes the token's name. |
+| `callback_url` | yes | Where Savvy sends the result. An absolute URL: `https://`, `http://` or your app's own scheme (for example `myawesomeapp://`). `javascript:`, `data:`, `vbscript:`, `file:` and `blob:` URLs are refused. |
+| `scope` | no | The permissions you are asking for, comma-separated, from the [permissions table](#what-a-token-allows). Leave it out to ask for everything. |
+| `registration_no` | no | The tail number of the aircraft you want the token for. Matching ignores case, spaces, dashes and a missing leading `N`. |
+| `state` | no | Any value. It is returned unchanged with the result, so you can match the result to your request and reject results you did not ask for. |
 
-When the user clicks on the button on the resulting screen, the token will be created and they will be redirected to:
+If `app_name` or `callback_url` is missing or refused, or `scope` names a permission Savvy does not know, the page says "This link cannot be used", names the problem, and offers no way to create a token.
 
-`myawesomeapp://?token=[YOUR_TOKEN]`
+**What the user sees.** The page says that an app calling itself `app_name` is asking for access, and shows the full callback URL the token will be sent to. Then:
 
-The app_name is used to name the token. The tokens can be seen on this page under the Third Party Apps tab:
+- **Permissions.** With `scope`, the requested permissions are listed and ticked. The user can untick any of them but cannot add others. Without `scope`, the user chooses "Everything" (the default) or picks specific permissions.
+- **Aircraft.** With `registration_no`, the page starts on "Only these" with that aircraft ticked, and the user can tick others or switch to all aircraft. If the aircraft is not in the user's account, the list starts with nothing ticked and says so. Without `registration_no`, the page starts on "All aircraft I have access to".
 
-`https://apps.savvyaviation.com/account/`
+The user then clicks **Create token** or **Decline**. After creating the token, the user clicks "Go to `app_name`" to return to your app.
+
+**On confirm**, the user is sent to `callback_url` with these parameters added to its query string. Parameters and a fragment already in `callback_url` are kept.
+
+| Parameter | Value |
+|---|---|
+| `token` | The new token. |
+| `state` | Your `state`, unchanged. Left out if your link had none. |
+| `scope` | The permissions granted, comma-separated, or `all`. |
+| `aircraft` | The ids of the aircraft granted, comma-separated, as [Get Aircraft](#get-aircraft-endpoint) returns them, or `all`. |
+
+```text
+myawesomeapp://savvy-token?token=[YOUR_TOKEN]&state=8f3a2c&scope=borescope_upload&aircraft=15678
+```
+
+The user can grant less than you asked for. Use `scope` and `aircraft` from the result, not what your link asked for. Values are URL-encoded, so a comma arrives as `%2C` until you decode the query string.
+
+**On decline**, the user is sent to `callback_url` with `error=access_denied` and your `state`. No token is created.
+
+```text
+myawesomeapp://savvy-token?error=access_denied&state=8f3a2c
+```
+
+Every confirmed request creates a new token. Savvy never sends back a token that already exists, so each install of your app gets its own token, and the user can revoke one without affecting the others.
 
 ## Redirection Support
 
@@ -63,15 +114,17 @@ curl -X POST https://apps.savvyaviation.com/get-aircraft/ --form "token=[YOUR_TO
 
 It returns a "application/json" response, as an array of objects. The array may be empty. Aircraft the user owns come first, followed by shared aircraft ordered by registration.
 
+A token limited to specific aircraft lists only those aircraft that the user can still reach, and lists the shared ones among them whether or not `include_shared` is set, because the user chose them. A token for all aircraft lists what is described above.
+
 Each object contains the following fields:
 
 | Field | Type | Description |
 |---|---|---|
 | `id` | integer | Database id of the aircraft. |
 | `registration_no` | string | Aircraft registration (tail number). |
-| `accessType` | string | How the user has access to this aircraft. One of `owner`, `co_owner`, `service_center` or `shared`. See [Shared aircraft](#shared-aircraft). |
-| `eligibleForBorescopeAnalysis` | boolean | Whether the user can currently request borescope image analysis on this aircraft. This requires a subscription plan on the aircraft that includes borescope analysis (Analysis, QA, MX, or Prebuy). It is also `false` when the user's account type cannot request borescope analysis. Today that includes service-center technicians. Clients should use this flag to decide whether to show the "Request Analysis" action. The value is recomputed on every call, so it reflects eligibility at request time. |
-| `serviceUpgradeUrl` | string (URI) | Deep link to the SavvyAviation web app plan page for this specific aircraft, where the owner can upgrade to a subscription that includes borescope analysis. Present only when `eligibleForBorescopeAnalysis` is `false` **and** `accessType` is `owner`, because only the owner can change the aircraft's plan. Otherwise the field is omitted entirely (not returned as `null`). |
+| `accessType` | string | How the user has access to this aircraft: `owner`, `co_owner`, `service_center` or `shared` today. More values may be added later: treat a value you do not recognise as a shared aircraft. See [Shared aircraft](#shared-aircraft). |
+| `eligibleForBorescopeAnalysis` | boolean | Whether the aircraft and the user allow borescope image analysis to be requested. This requires a subscription plan on the aircraft that includes borescope analysis (Analysis, QA, MX, or Prebuy). It is also `false` when the user's account type cannot request borescope analysis. Today that includes service-center technicians. It says nothing about the token: calling [Request Analysis](#6-request-analysis) also needs the `borescope_analysis` permission. Show the "Request Analysis" action only when this flag is `true` and your token has that permission. The value is recomputed on every call, so it reflects eligibility at request time. |
+| `serviceUpgradeUrl` | string (URI) | Deep link to the SavvyAviation web app plan page for this specific aircraft, where the owner can upgrade to a subscription that includes borescope analysis. Present only when `eligibleForBorescopeAnalysis` is `false` **and** `accessType` is `owner`, because only the owner can change the aircraft's plan. It is returned whatever the token's limits. Otherwise the field is omitted entirely (not returned as `null`). |
 
 Example response when the aircraft is eligible for borescope analysis:
 
@@ -101,6 +154,8 @@ Example response with `include_shared=true`:
 ]
 ```
 
+A missing or unknown token gets 404 with the plain-text body `Not found`. This endpoint does not use the [JSON error format](#errors).
+
 ### Shared aircraft
 
 With `include_shared=true`, the response also lists aircraft the user does not own but can upload borescope images to. `accessType` says how the user has access:
@@ -111,6 +166,8 @@ With `include_shared=true`, the response also lists aircraft the user does not o
 | `co_owner` | The owner added the user as a co-owner and left the "Upload borescope images" permission on. |
 | `service_center` | The user is a technician at a service center that the owner shared the aircraft with, or the service center created the aircraft itself. |
 | `shared` | The owner shared the aircraft with the user (an older form of sharing) and granted the "Upload borescope images" permission. |
+
+New values may be added to this list. Your app must accept a value it does not recognise, and should treat it like `shared`.
 
 An aircraft is listed once. If the user has access in more than one way, a co-owner or `shared` grant takes precedence over a service-center grant.
 
@@ -125,6 +182,8 @@ SavvyAviation provides two mechanisms for uploading files:
 1. **V1 Upload API (Legacy)** - The original direct file upload method. No longer supported.
 2. **V2 Upload API (Recommended)** - The new S3 presigned URL upload method with improved status tracking
 
+Both V2 endpoints need a token with the `engine_data_upload` permission that covers the aircraft.
+
 ### V2 Upload API (Recommended)
 
 The V2 Upload API provides a more robust upload mechanism using S3 presigned URLs and improved status tracking. The process involves three steps:
@@ -135,7 +194,7 @@ The V2 Upload API provides a more robust upload mechanism using S3 presigned URL
 
 #### Step 1: Request an Upload URL
 
-To request an upload URL, make a POST request to the following endpoint:
+To request an upload URL, make a POST request to the following endpoint. Only aircraft the user owns are accepted.
 
 ```bash
 curl -X POST https://apps.savvyaviation.com/request_upload_url/AIRCRAFT_ID/ --form "token=YOUR_API_TOKEN" --form "filename=U130214.JPI"
@@ -168,7 +227,7 @@ curl -X POST "[URL]" \
   -F "AWSAccessKeyId=[AWS_ACCESS_KEY_ID]" \
   -F "policy=[POLICY]" \
   -F "signature=[SIGNATURE]" \
-  _F "x-amz-security-token=[SECURITY TOKEN]" \
+  -F "x-amz-security-token=[SECURITY TOKEN]" \
   -F "file=@/Users/flyer/development/engine_data_samples/JPI/U130214.JPI"
 ```
 
@@ -183,12 +242,14 @@ curl -X GET "https://apps.savvyaviation.com/upload_status/[FILE_ID]/" \
   -H "Authorization: Bearer YOUR_API_TOKEN"
 ```
 
+The token can also be passed as a `token` query parameter, but the header is preferred.
+
 The 200 response will include the current status of the file processing:
 
 ```json
 {
   "id": "[FILE_ID]",
-  "status": "parsing",
+  "status": "parsing"
 }
 ```
 
@@ -207,6 +268,21 @@ Possible upload_status values include:
 - "flight_duplication" (final state) - Done, but some flights in the file were duplicates
 - "partial (final state)"  - File processed. Some flights succeeded, some failed. See logs for details.
 
+#### Upload errors
+
+Both V2 endpoints return errors as JSON with `status` set to `Error` and a human-readable `message`. This is not the borescope API's [error format](#errors), and there is no machine-readable code.
+
+```json
+{ "status": "Error", "message": "You are not authorized to upload files for this aircraft" }
+```
+
+| HTTP status | When |
+|---|---|
+| 400 | Request Upload URL only: `filename` is missing, or the file type is rejected (the message says why). |
+| 403 | The token does not have the `engine_data_upload` permission, or does not cover the aircraft. Also, for Request Upload URL, when the aircraft does not exist or the user does not own it (including shared aircraft); and for Check Upload Status, when the file belongs to an aircraft the user cannot upload engine data to. |
+| 404 | The token is missing or unknown (`API Token not provided` or `API Token not found`), or, for Check Upload Status, there is no file with that ID (`File not found`). |
+| 500 | Savvy could not create the upload URL or start processing. Try again later. |
+
 ## Borescope Image Management API
 
 This API supports mobile applications that guide aircraft mechanics and owners through capturing standardized borescope inspection images. It handles offline image capture in hangars and syncs data when WiFi becomes available.
@@ -219,11 +295,13 @@ The borescope inspection workflow follows a 12-view per cylinder protocol:
 2. **File management**: Auto-names files according to Savvy's naming spec
 3. **Backend sync**: Upload to Savvy backend when WiFi is available
 
+Every borescope endpoint takes a POST, with fields either form-encoded or in a JSON body (`Content-Type: application/json`). The token goes in the `token` field. Steps 2 to 4 need a token with the `borescope_upload` permission, and step 6 needs `borescope_analysis`. The token must cover the aircraft.
+
 ### 1. Get User's Aircraft
 
 Use the existing [Get Aircraft](#get-aircraft-endpoint) endpoint with `include_shared=true` to retrieve every aircraft the authenticated user can upload borescope images to. That includes aircraft shared with them as a co-owner or through their service center, not just aircraft they own.
 
-The borescope endpoints below accept any aircraft in that list. For an aircraft the user cannot upload borescope images to, they return 403 with error code `forbidden`.
+The borescope endpoints below accept any aircraft in that list. For an aircraft the user cannot upload borescope images to, or that the token does not cover, they return 403 with error code `forbidden`.
 
 ---
 
@@ -245,19 +323,27 @@ curl -X POST https://apps.savvyaviation.com/api/borescope/image-sets/ \
     {
       "bis_id": 42,
       "date": "2025-06-15T10:30:00Z",
-      "title": "Annual Inspection 2025",
+      "title": "Borescope Inspection - 2025-06-15 - 1523.4 hrs",
       "status": "in_progress",
       "images": [
         {
           "image_id": 187,
           "cylinder": 1,
-          "view": "piston-crown"
+          "view_slug": "piston-crown"
         }
       ]
     }
   ]
 }
 ```
+
+| Field | Description |
+|---|---|
+| `bis_id` | The image set's ID. |
+| `date` | When the image set was created (ISO 8601). |
+| `title` | The image set's name in Savvy. Sets created through this API are named from the inspection date and Hobbs hours (see [Create Borescope Image Set](#3-create-borescope-image-set)). |
+| `status` | See the statuses below. |
+| `images` | The images uploaded so far. `view_slug` is one of the [borescope views](#borescope-views). |
 
 **Image Set Statuses:**
 
@@ -286,6 +372,10 @@ Initialize a new borescope image set for an aircraft.
 |---|---|
 | `inspection_date` | Date of the inspection (ISO 8601 format) |
 | `hobbs_hours` | Hobbs meter reading at time of inspection |
+
+Savvy names the image set from these two fields, for example "Borescope Inspection - 2025-06-15 - 1523.4 hrs", or "Borescope Inspection" when neither is sent. Both values are also kept as text in the image set's comments. Savvy does not check their format.
+
+The endpoint reads no other fields. Anything else you send (for example a title, Tach hours, a cylinder count, notes, who submitted it, or a client-side ID) is ignored and not stored. Each call creates a new image set: Savvy does not detect a retried request, so if a call may have succeeded, list the image sets before creating another.
 
 ```bash
 curl -X POST https://apps.savvyaviation.com/api/borescope/create-image-set/ \
@@ -330,7 +420,7 @@ curl -X POST https://apps.savvyaviation.com/api/borescope/request-upload-url/ \
 {
   "upload_url": "https://s3.amazonaws.com/bucket/...",
   "image_id": 187,
-  "expires_at": "2025-06-15T11:00:00Z"
+  "expires_at": "2025-06-15T11:30:00Z"
 }
 ```
 
@@ -339,7 +429,7 @@ curl -X POST https://apps.savvyaviation.com/api/borescope/request-upload-url/ \
 ```json
 {
   "error": "duplicate_view",
-  "message": "An image already exists for cylinder 1, view piston-crown. Set force=true to overwrite."
+  "message": "An image for cylinder 1, view piston-crown already exists. Use force=true to override."
 }
 ```
 
@@ -348,17 +438,17 @@ curl -X POST https://apps.savvyaviation.com/api/borescope/request-upload-url/ \
 ```json
 {
   "error": "invalid_status",
-  "message": "Image uploads are only allowed when the image set is in_progress."
+  "message": "Image set is not in_progress. Cannot upload images."
 }
 ```
 
-The pre-signed URL expires after 15 minutes.
+The pre-signed URL expires after one hour.
 
 ---
 
 ### 5. Upload Borescope Image to S3
 
-Upload the actual image file using the pre-signed URL from step 4.
+Upload the actual image file using the pre-signed URL from step 4. Send the same `Content-Type` you gave as `content_type` in step 4, or S3 refuses the upload.
 
 ```bash
 curl -X PUT "UPLOAD_URL_FROM_STEP_4" \
@@ -372,7 +462,7 @@ A successful upload returns HTTP 200.
 
 ### 6. Request Analysis
 
-Submit a completed borescope image set for analysis. This transitions the image set status from `in_progress` to `analysis_requested` and creates a support ticket.
+Submit a completed borescope image set for analysis. This transitions the image set status from `in_progress` to `analysis_requested` and creates a support ticket. The token needs the `borescope_analysis` permission.
 
 **Required fields:**
 
@@ -388,8 +478,10 @@ Submit a completed borescope image set for analysis. This transitions the image 
 
 | Field | Description |
 |---|---|
-| `priority` | Ticket priority |
-| `priority_explanation` | Why this priority was chosen |
+| `priority` | `N` (normal, the default) or `U` (urgent). Any other value is refused with `validation_error`. |
+| `priority_explanation` | Why this priority was chosen, at most 255 characters |
+
+The ticket belongs to the aircraft's owner. When the user is not the owner (for example a co-owner or a service center), the ticket's first post starts with "Analysis requested by" and the user's name.
 
 ```bash
 curl -X POST https://apps.savvyaviation.com/api/borescope/request-analysis/ \
@@ -398,7 +490,7 @@ curl -X POST https://apps.savvyaviation.com/api/borescope/request-analysis/ \
   --form "body=Please review cylinder 3 closely, rough running noted." \
   --form "aircraft_id=AIRCRAFT_ID" \
   --form "borescope_image_set_id=BIS_ID" \
-  --form "priority=high" \
+  --form "priority=U" \
   --form "priority_explanation=Rough running on cylinder 3"
 ```
 
@@ -408,41 +500,13 @@ curl -X POST https://apps.savvyaviation.com/api/borescope/request-analysis/ \
 {
   "status": "analysis_requested",
   "ticket_id": 5012,
-  "ticket_url": "https://apps.savvyaviation.com/tickets/5012/"
+  "ticket_url": "/tickets/5012/"
 }
 ```
 
+`ticket_url` is a path on `https://apps.savvyaviation.com`.
+
 ---
-
-### Data Models
-
-#### Borescope Image Set (BIS)
-
-| Field | Type | Description |
-|---|---|---|
-| `bis_id` | integer | Unique identifier |
-| `aircraft_id` | integer | Associated aircraft |
-| `tail_number` | string | Aircraft tail number |
-| `inspection_date` | date | Date of inspection (ISO 8601) |
-| `hobbs_hours` | number | Hobbs meter reading at time of inspection (optional) |
-| `borescope_model` | string | Borescope hardware model |
-| `status` | enum | `in_progress`, `analysis_requested`, `report_sent` |
-| `created_at` | timestamp | Creation time |
-| `submitted_by_type` | enum | `owner`, `mechanic` |
-| `submitter_info` | object | Submitter details |
-
-#### Image
-
-| Field | Type | Description |
-|---|---|---|
-| `image_id` | integer | Unique identifier |
-| `bis_id` | integer | Parent image set (foreign key) |
-| `cylinder` | integer | Cylinder number (1-n based on engine) |
-| `view` | string | One of the 12 [borescope views](#borescope-views) |
-| `filename` | string | Original filename |
-| `s3_key` | string | S3 storage key |
-| `upload_timestamp` | timestamp | Upload time |
-| `metadata` | object | Image metadata |
 
 ### Borescope Views
 
@@ -463,9 +527,9 @@ Each cylinder has 12 standardized views. The `view` parameter in API requests mu
 | Cylinder Wall 9 | `cylinder-wall-9` |
 | Other | `other` |
 
-### Error Responses
+### Errors
 
-All borescope API endpoints return errors in a consistent format:
+The borescope API endpoints return errors in this format:
 
 ```json
 {
@@ -476,12 +540,15 @@ All borescope API endpoints return errors in a consistent format:
 
 | Error Code | HTTP Status | Description |
 |---|---|---|
-| `invalid_token` | 401 | The provided token is invalid or expired |
+| `validation_error` | 400 | A required field is missing or has an invalid value |
+| `invalid_token` | 401 | The token is missing, unknown or revoked. There is no separate code for a revoked token. |
+| `forbidden` | 403 | The token does not allow this action (for example, requesting analysis without `borescope_analysis`), the token does not cover the aircraft, or the user cannot upload borescope images to it |
 | `not_found` | 404 | The requested resource (aircraft, image set, etc.) was not found |
+| `method_not_allowed` | 405 | The request was not a POST |
 | `invalid_status` | 409 | The image set is not in the required status for this operation |
 | `duplicate_view` | 409 | An image already exists for this cylinder/view combination (use `force=true` to overwrite) |
-| `validation_error` | 400 | A required field is missing or has an invalid value |
-| `forbidden` | 403 | The user does not have permission to access this resource |
+
+The other endpoints report errors differently: see [Get Aircraft](#get-aircraft-endpoint) and the [File Upload API errors](#upload-errors).
 
 ### OpenAPI Specification
 

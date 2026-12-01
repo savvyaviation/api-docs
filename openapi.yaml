@@ -1,7 +1,14 @@
 openapi: 3.0.3
 info:
   title: SavvyAviation API
-  description: API for uploading engine data files and managing borescope inspection images.
+  description: |
+    API for uploading engine data files and managing borescope inspection images.
+
+    Every request carries an API token. A token acts as the user who created it and
+    carries two limits the user chose: its permissions (everything, or a list of
+    `engine_data_upload`, `borescope_upload` and `borescope_analysis`) and its aircraft
+    (all the user has access to, or a fixed list). Savvy checks both, and the user's own
+    access, on every request. See the README for how to request a token from your app.
   version: 1.0.0
 servers:
   - url: https://apps.savvyaviation.com
@@ -16,7 +23,9 @@ paths:
         Retrieve the aircraft the authenticated user owns. With `include_shared=true`,
         also retrieve the aircraft shared with the user that they can upload borescope
         images to. Owned aircraft come first, followed by shared aircraft ordered by
-        registration.
+        registration. A token limited to specific aircraft lists only those aircraft the
+        user can still reach, shared ones included whatever `include_shared` says. Works
+        with every token, whatever its permissions.
       requestBody:
         required: true
         content:
@@ -57,27 +66,30 @@ paths:
                       description: Aircraft registration number
                     accessType:
                       type: string
-                      enum: [owner, co_owner, service_center, shared]
+                      example: owner
                       description: >
-                        How the user has access to this aircraft. `owner`: the user is
-                        the owner (primary contact). `co_owner`: the owner added the user
-                        as a co-owner with the "Upload borescope images" permission on.
-                        `service_center`: the user is a technician at a service center
-                        the aircraft was shared with, or that created the aircraft.
-                        `shared`: the owner shared the aircraft with the user through the
-                        older per-user share and granted "Upload borescope images". Each
-                        aircraft is listed once; a co-owner or `shared` grant takes
-                        precedence over a service-center grant.
+                        How the user has access to this aircraft. Today one of `owner`,
+                        `co_owner`, `service_center` or `shared`. New values may be added
+                        later: clients must accept a value they do not recognise and should
+                        treat it like `shared`. `owner`: the user is the owner (primary
+                        contact). `co_owner`: the owner added the user as a co-owner with
+                        the "Upload borescope images" permission on. `service_center`: the
+                        user is a technician at a service center the aircraft was shared
+                        with, or that created the aircraft. `shared`: the owner shared the
+                        aircraft with the user through the older per-user share and granted
+                        "Upload borescope images". Each aircraft is listed once; a co-owner
+                        or `shared` grant takes precedence over a service-center grant.
                     eligibleForBorescopeAnalysis:
                       type: boolean
                       description: >
-                        Whether the user can currently request borescope image analysis
-                        on this aircraft. Requires a subscription plan on the aircraft that
+                        Whether the aircraft and the user allow borescope image analysis to
+                        be requested. Requires a subscription plan on the aircraft that
                         includes borescope analysis (Analysis, QA, MX, or Prebuy). Also
                         `false` when the user's account type cannot request borescope
-                        analysis, which today includes service-center technicians.
-                        Recomputed on every call, so the value reflects eligibility at
-                        request time.
+                        analysis, which today includes service-center technicians. It says
+                        nothing about the token: requesting analysis also needs the
+                        `borescope_analysis` permission. Recomputed on every call, so the
+                        value reflects eligibility at request time.
                     serviceUpgradeUrl:
                       type: string
                       format: uri
@@ -87,7 +99,8 @@ paths:
                         includes borescope analysis. Present only when
                         `eligibleForBorescopeAnalysis` is `false` and `accessType` is
                         `owner`, because only the owner can change the aircraft's plan.
-                        Otherwise the field is omitted entirely (not returned as `null`).
+                        Returned whatever the token's limits. Otherwise the field is
+                        omitted entirely (not returned as `null`).
                       example: https://apps.savvyaviation.com/account/plan/1234
               examples:
                 eligible:
@@ -120,8 +133,15 @@ paths:
                       registration_no: N789
                       accessType: service_center
                       eligibleForBorescopeAnalysis: false
-        '401':
-          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: >
+            The token is missing or unknown. The body is plain text, not the JSON error
+            format.
+          content:
+            text/html:
+              schema:
+                type: string
+              example: Not found
 
   /request_upload_url/{aircraft_id}/:
     post:
@@ -130,6 +150,9 @@ paths:
       description: |
         Request a pre-signed S3 URL for uploading an engine data file to a specific aircraft.
         Use the returned URL and fields to upload the file directly to S3.
+
+        Accepts only aircraft the user owns. The token needs the `engine_data_upload`
+        permission and must cover the aircraft.
       tags: [File Upload]
       parameters:
         - name: aircraft_id
@@ -159,17 +182,49 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UploadUrlResponse'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
+        '400':
+          description: "`filename` is missing, or the file type is rejected (the message says why)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadError'
+              example:
+                status: Error
+                message: Filename is required
+        '403':
+          description: >
+            The aircraft does not exist or the user does not own it (including shared
+            aircraft), the token does not have the `engine_data_upload` permission, or the
+            token does not cover the aircraft.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadError'
+              example:
+                status: Error
+                message: You are not authorized to upload files for this aircraft
         '404':
-          $ref: '#/components/responses/NotFound'
+          $ref: '#/components/responses/UploadTokenNotFound'
+        '500':
+          description: Savvy could not create the upload URL or start processing.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadError'
 
   /upload_status/{file_id}/:
     get:
       operationId: checkUploadStatus
       summary: Check upload status
-      description: Check the processing status of an uploaded file.
+      description: |
+        Check the processing status of an uploaded file. Send the token in an
+        `Authorization: Bearer` header (preferred) or as the `token` query parameter.
+        The token needs the `engine_data_upload` permission and must cover the file's
+        aircraft.
       tags: [File Upload]
+      security:
+        - bearerToken: []
+        - tokenQuery: []
       parameters:
         - name: file_id
           in: path
@@ -177,12 +232,6 @@ paths:
           schema:
             type: string
           description: File ID returned from request_upload_url
-        - name: token
-          in: query
-          required: true
-          schema:
-            type: string
-          description: API authentication token
       responses:
         '200':
           description: Current file processing status
@@ -196,16 +245,36 @@ paths:
                     description: File ID
                   status:
                     $ref: '#/components/schemas/FileUploadStatus'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: >
+            The token does not have the `engine_data_upload` permission or does not cover
+            the file's aircraft, or the user cannot upload engine data to it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadError'
+              example:
+                status: Error
+                message: You are not authorized to access this file
         '404':
-          $ref: '#/components/responses/NotFound'
+          description: >
+            The token is missing or unknown (`API Token not provided`, `API Token not
+            found`), or there is no file with this ID (`File not found`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadError'
+              example:
+                status: Error
+                message: File not found
 
   /api/borescope/image-sets/:
     post:
       operationId: getBorescopeImageSets
       summary: Get borescope image sets for aircraft
-      description: Retrieve all borescope image sets associated with a specific aircraft.
+      description: >
+        Retrieve all borescope image sets associated with a specific aircraft. Needs the
+        `borescope_upload` permission.
       requestBody:
         required: true
         content:
@@ -232,8 +301,12 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/BorescopeImageSet'
+        '400':
+          $ref: '#/components/responses/ValidationError'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -241,7 +314,15 @@ paths:
     post:
       operationId: createBorescopeImageSet
       summary: Create borescope image set
-      description: Initialize a new borescope image set for an aircraft.
+      description: |
+        Initialize a new borescope image set for an aircraft. Needs the `borescope_upload`
+        permission.
+
+        Savvy names the image set from `inspection_date` and `hobbs_hours` (for example
+        "Borescope Inspection - 2025-06-15 - 1523.4 hrs") and keeps both as text in its
+        comments, without checking their format. No other field is read: anything else
+        sent is ignored and not stored. Each call creates a new image set; a retried
+        request is not detected.
       requestBody:
         required: true
         content:
@@ -278,6 +359,8 @@ paths:
           $ref: '#/components/responses/ValidationError'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -287,11 +370,13 @@ paths:
       summary: Get signed S3 URL for image upload
       description: |
         Request a pre-signed S3 URL for uploading a specific borescope image.
-        The image set must be in `in_progress` status.
+        The image set must be in `in_progress` status. Needs the `borescope_upload` permission.
 
         If an image already exists for the given cylinder and view combination, the endpoint returns an error.
         To overwrite, set `force` to `true`. The `other` view is exempt from duplicate checking —
         multiple "other" images can be uploaded per cylinder without using force.
+
+        Upload the image with an HTTP PUT to `upload_url`, sending the same `Content-Type` as `content_type`.
       requestBody:
         required: true
         content:
@@ -331,7 +416,7 @@ paths:
                 content_type:
                   type: string
                   description: MIME type of the image
-                  default: image/jpeg
+                  example: image/jpeg
                 force:
                   type: boolean
                   description: Set to true to overwrite an existing image for the same cylinder/view
@@ -347,7 +432,7 @@ paths:
                   upload_url:
                     type: string
                     format: uri
-                    description: Pre-signed S3 URL (expires in 15 minutes)
+                    description: Pre-signed S3 URL for an HTTP PUT (expires in one hour)
                   image_id:
                     type: integer
                     description: Image ID
@@ -359,6 +444,8 @@ paths:
           $ref: '#/components/responses/ValidationError'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -372,12 +459,12 @@ paths:
                   summary: Duplicate view
                   value:
                     error: duplicate_view
-                    message: "An image already exists for cylinder 1, view piston-crown. Set force=true to overwrite."
+                    message: "An image for cylinder 1, view piston-crown already exists. Use force=true to override."
                 invalid_status:
                   summary: Invalid status
                   value:
                     error: invalid_status
-                    message: "Image uploads are only allowed when the image set is in_progress."
+                    message: "Image set is not in_progress. Cannot upload images."
 
   /api/borescope/request-analysis/:
     post:
@@ -386,6 +473,10 @@ paths:
       description: |
         Submit a completed borescope image set for analysis.
         Transitions the image set status from `in_progress` to `analysis_requested` and creates a support ticket.
+        Needs the `borescope_analysis` permission.
+
+        The ticket belongs to the aircraft's owner. When the user is not the owner, the
+        ticket's first post starts with "Analysis requested by" and the user's name.
       requestBody:
         required: true
         content:
@@ -411,9 +502,11 @@ paths:
                   description: The specific image set to analyze
                 priority:
                   type: string
-                  description: Ticket priority
+                  enum: [N, U]
+                  description: "Ticket priority: `N` (normal, the default) or `U` (urgent)"
                 priority_explanation:
                   type: string
+                  maxLength: 255
                   description: Why this priority was chosen
       responses:
         '200':
@@ -431,12 +524,14 @@ paths:
                     description: Support ticket ID
                   ticket_url:
                     type: string
-                    format: uri
-                    description: URL to the support ticket
+                    description: Path to the support ticket on https://apps.savvyaviation.com
+                    example: /tickets/5012/
         '400':
           $ref: '#/components/responses/ValidationError'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -447,10 +542,22 @@ paths:
                 $ref: '#/components/schemas/Error'
 
 components:
+  securitySchemes:
+    bearerToken:
+      type: http
+      scheme: bearer
+      description: The API token in an `Authorization` header. Used by the upload status endpoint.
+    tokenQuery:
+      type: apiKey
+      in: query
+      name: token
+      description: The API token as a query parameter. Accepted by the upload status endpoint.
+
   schemas:
     Error:
       type: object
       required: [error, message]
+      description: The error format of the borescope endpoints.
       properties:
         error:
           type: string
@@ -462,6 +569,19 @@ components:
             - duplicate_view
             - validation_error
             - forbidden
+            - method_not_allowed
+        message:
+          type: string
+          description: Human-readable description of the error
+
+    UploadError:
+      type: object
+      required: [status, message]
+      description: The error format of the engine-data upload endpoints. There is no machine-readable code.
+      properties:
+        status:
+          type: string
+          enum: [Error]
         message:
           type: string
           description: Human-readable description of the error
@@ -518,36 +638,20 @@ components:
         bis_id:
           type: integer
           description: Unique identifier
-        aircraft_id:
-          type: integer
-          description: Associated aircraft ID
-        tail_number:
+        date:
           type: string
-          description: Aircraft tail number
-        inspection_date:
+          format: date-time
+          description: When the image set was created
+        title:
           type: string
-          format: date
-          description: Date of inspection (ISO 8601)
-        hobbs_hours:
-          type: number
-          description: Hobbs meter reading at time of inspection
-        borescope_model:
-          type: string
-          description: Borescope hardware model
+          description: >
+            The image set's name in Savvy. Sets created through the API are named from the
+            inspection date and Hobbs hours.
+          example: Borescope Inspection - 2025-06-15 - 1523.4 hrs
         status:
           type: string
           enum: [in_progress, analysis_requested, report_sent]
           description: Current status of the image set
-        created_at:
-          type: string
-          format: date-time
-          description: Creation timestamp
-        submitted_by_type:
-          type: string
-          enum: [owner, mechanic]
-        submitter_info:
-          type: object
-          description: Submitter details
         images:
           type: array
           items:
@@ -559,13 +663,10 @@ components:
         image_id:
           type: integer
           description: Unique identifier
-        bis_id:
-          type: integer
-          description: Parent image set ID
         cylinder:
           type: integer
           description: Cylinder number (1-n based on engine)
-        view:
+        view_slug:
           type: string
           description: Borescope view slug
           enum:
@@ -581,30 +682,17 @@ components:
             - cylinder-wall-6
             - cylinder-wall-9
             - other
-        filename:
-          type: string
-          description: Original filename
-        s3_key:
-          type: string
-          description: S3 storage key
-        upload_timestamp:
-          type: string
-          format: date-time
-          description: Upload time
-        metadata:
-          type: object
-          description: Image metadata
 
   responses:
     Unauthorized:
-      description: Invalid or expired token
+      description: The token is missing, unknown or revoked. There is no separate code for a revoked token.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
           example:
             error: invalid_token
-            message: The provided token is invalid or expired.
+            message: Invalid or missing API token
     NotFound:
       description: Resource not found
       content:
@@ -613,7 +701,7 @@ components:
             $ref: '#/components/schemas/Error'
           example:
             error: not_found
-            message: The requested resource was not found.
+            message: Aircraft not found
     ValidationError:
       description: Validation error
       content:
@@ -622,13 +710,32 @@ components:
             $ref: '#/components/schemas/Error'
           example:
             error: validation_error
-            message: "A required field is missing or has an invalid value."
+            message: aircraft_id is required
     Forbidden:
-      description: Permission denied
+      description: >
+        The token does not allow this action, the token does not cover the aircraft, or the
+        user cannot upload borescope images to it.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+          examples:
+            permission:
+              summary: The token does not allow this action
+              value:
+                error: forbidden
+                message: This API token does not allow this action
+            aircraft:
+              summary: No access to the aircraft, or the token does not cover it
+              value:
+                error: forbidden
+                message: You do not have access to this aircraft
+    UploadTokenNotFound:
+      description: The token is missing or unknown.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/UploadError'
           example:
-            error: forbidden
-            message: You do not have permission to access this resource.
+            status: Error
+            message: API Token not found
