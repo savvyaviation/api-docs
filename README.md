@@ -20,7 +20,7 @@ A token acts as the user who created it. Savvy does not know or track which appl
 | Permission | Allows |
 |---|---|
 | `engine_data_upload` | [Uploading engine data](#file-upload-api) and checking its upload status. |
-| `borescope_upload` | Listing borescope image sets, creating them and uploading images to them ([steps 2 to 5](#2-get-borescope-image-sets-for-aircraft) of the borescope API). |
+| `borescope_upload` | Listing borescope image sets, creating them and uploading images to them ([steps 2 to 4](#2-get-borescope-image-sets-for-aircraft) of the borescope API; step 5 goes straight to S3 and takes no token). |
 | `borescope_analysis` | [Requesting borescope analysis](#6-request-analysis) on an image set. |
 
 [Get Aircraft](#get-aircraft-endpoint) works with every token, whatever its permissions.
@@ -37,12 +37,12 @@ A request the token does not allow is refused with 403. Each endpoint reports er
 
 1. Log into [SavvyAviation](https://apps.savvyaviation.com/)
 2. Open "Account", then "API Access" (under "Connections")
-3. Under "Create a token", type a name for the token, for example the name of the app it is for
+3. Under "Create a token", type a name for the token, for example the name of the app it is for. Borescope image sets created with the token show this name.
 4. Choose what the token may do and which aircraft it covers
 5. Click "Create Token"
 6. Copy the token and enter it into the application
 
-The same page lists the user's tokens with their permissions, aircraft, creation date and the date each was last used, and lets the user revoke them.
+The same page lists the user's tokens with their permissions, aircraft, creation date and the date each was last used. "Delete" revokes a token. "Regenerate" gives a token a new value and stops the old value working, so an app using the old value must be given the new one.
 
 ### Requesting a token from your app
 
@@ -54,8 +54,8 @@ https://apps.savvyaviation.com/account/request-api-token/?app_name=MyAwesomeApp&
 
 | Parameter | Required | Description |
 |---|---|---|
-| `app_name` | yes | Your app's name, at most 80 characters. The page shows it to the user and it becomes the token's name. |
-| `callback_url` | yes | Where Savvy sends the result. An absolute URL: `https://`, `http://` or your app's own scheme (for example `myawesomeapp://`). `javascript:`, `data:`, `vbscript:`, `file:` and `blob:` URLs are refused. |
+| `app_name` | yes | Your app's name, at most 80 characters. The page shows it to the user and it becomes the token's name, which Savvy shows on [borescope image sets](#3-create-borescope-image-set) the token creates. |
+| `callback_url` | yes | Where Savvy sends the result. Any absolute URL, typically `https://` or your app's own scheme (for example `myawesomeapp://`). `javascript:`, `data:`, `vbscript:`, `file:` and `blob:` URLs, and anything that is not an absolute URL, are refused. |
 | `scope` | no | The permissions you are asking for, comma-separated, from the [permissions table](#what-a-token-allows). Leave it out to ask for everything. |
 | `registration_no` | no | The tail number of the aircraft you want the token for. Matching ignores case, spaces, dashes and a missing leading `N`. |
 | `state` | no | Any value. It is returned unchanged with the result, so you can match the result to your request and reject results you did not ask for. |
@@ -257,7 +257,7 @@ Possible upload_status values include:
 
 - "init" - Initial state, workflow has not started yet
 - "waiting_for_file_upload" - Waiting for the file to be uploaded to S3
-- "file_not_found" (final state) - File not found in S3. This happens if 10 minutes pass and the file is not uploaded.
+- "file_not_found" (final state) - File not found in S3. This happens if about 11 minutes pass and the file is not uploaded.
 - "compute_hash_digest" - Computing file hash digest
 - "unable_to_compute_hash" (final state) - Unable to compute file hash digest
 - "duplication" (final state) - File is an exact duplicate of another file for this aircraft. See logs for details using status call.
@@ -265,16 +265,24 @@ Possible upload_status values include:
 - "failure" (final state) - File processing failed. See logs for details using status call
 - "timeout" (final state) - Processing timed out. See logs for details using status call
 - "success" (final state) - File processed successfully
-- "flight_duplication" (final state) - Done, but some flights in the file were duplicates
-- "partial (final state)"  - File processed. Some flights succeeded, some failed. See logs for details.
+- "flight duplication" (final state, note the space) - Done, but some flights in the file were duplicates
+- "creating flights timeout" (final state) - The file was parsed, but creating its flights timed out. See logs for details using status call
+- "partial" (final state) - Reserved. Savvy does not currently report it: a file in which only some flights could be read is reported as "failure". Treat it as final if you see it.
 
 #### Upload errors
 
 Both V2 endpoints return errors as JSON with `status` set to `Error` and a human-readable `message`. This is not the borescope API's [error format](#errors), and there is no machine-readable code.
 
 ```json
-{ "status": "Error", "message": "You are not authorized to upload files for this aircraft" }
+{ "status": "Error", "message": "You are not authorized to access this resource" }
 ```
+
+The 403 messages are:
+
+- `You are not authorized to access this resource`: Request Upload URL, when the aircraft does not exist or the user does not own it.
+- `This API token does not allow engine data uploads`: the token does not have the `engine_data_upload` permission.
+- `You are not authorized to upload files for this aircraft`: the user owns the aircraft but the token does not cover it.
+- `You are not authorized to access this file`: Check Upload Status, when the file belongs to an aircraft the user cannot upload engine data to.
 
 | HTTP status | When |
 |---|---|
@@ -322,7 +330,7 @@ curl -X POST https://apps.savvyaviation.com/api/borescope/image-sets/ \
   "image_sets": [
     {
       "bis_id": 42,
-      "date": "2025-06-15T10:30:00Z",
+      "date": "2025-06-15T10:30:00.123456+00:00",
       "title": "Borescope Inspection - 2025-06-15 - 1523.4 hrs",
       "status": "in_progress",
       "images": [
@@ -377,6 +385,8 @@ Savvy names the image set from these two fields, for example "Borescope Inspecti
 
 The endpoint reads no other fields. Anything else you send (for example a title, Tach hours, a cylinder count, notes, who submitted it, or a client-side ID) is ignored and not stored. Each call creates a new image set: Savvy does not detect a retried request, so if a call may have succeeded, list the image sets before creating another.
 
+Savvy records the name of the token used to create the image set and shows it to the aircraft's owner and to Savvy's analysts as "Uploaded via". This name is the one given when the token was created; for a token from a [request link](#requesting-a-token-from-your-app), it is `app_name`. The name is copied onto the image set, so it stays there if the token is revoked later. Savvy shows it as the name of a token, not as a verified company, so give tokens a name the owner will recognise, for example "Jug Scope - Feathered Edge".
+
 ```bash
 curl -X POST https://apps.savvyaviation.com/api/borescope/create-image-set/ \
   --form "token=YOUR_API_TOKEN" \
@@ -420,7 +430,7 @@ curl -X POST https://apps.savvyaviation.com/api/borescope/request-upload-url/ \
 {
   "upload_url": "https://s3.amazonaws.com/bucket/...",
   "image_id": 187,
-  "expires_at": "2025-06-15T11:30:00Z"
+  "expires_at": "2025-06-15T11:30:00.123456+00:00"
 }
 ```
 
@@ -481,7 +491,10 @@ Submit a completed borescope image set for analysis. This transitions the image 
 | `priority` | `N` (normal, the default) or `U` (urgent). Any other value is refused with `validation_error`. |
 | `priority_explanation` | Why this priority was chosen, at most 255 characters |
 
-The ticket belongs to the aircraft's owner. When the user is not the owner (for example a co-owner or a service center), the ticket's first post starts with "Analysis requested by" and the user's name.
+The ticket belongs to the aircraft's owner. Its first post is your `body`, with up to two lines in front of it, in this order:
+
+1. When the user is not the owner (for example a co-owner or a service center): "Analysis requested by" and the user's name.
+2. When the image set was created through this API: a line naming the token that created it, for example `Images uploaded with the API token "Jug Scope - Feathered Edge".`
 
 ```bash
 curl -X POST https://apps.savvyaviation.com/api/borescope/request-analysis/ \
@@ -541,6 +554,7 @@ The borescope API endpoints return errors in this format:
 | Error Code | HTTP Status | Description |
 |---|---|---|
 | `validation_error` | 400 | A required field is missing or has an invalid value |
+| `validation_error` | 500 | Request Upload URL only: Savvy could not create the upload URL ("Failed to generate upload URL"). Try again later. |
 | `invalid_token` | 401 | The token is missing, unknown or revoked. There is no separate code for a revoked token. |
 | `forbidden` | 403 | The token does not allow this action (for example, requesting analysis without `borescope_analysis`), the token does not cover the aircraft, or the user cannot upload borescope images to it |
 | `not_found` | 404 | The requested resource (aircraft, image set, etc.) was not found |

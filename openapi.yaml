@@ -200,9 +200,22 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UploadError'
-              example:
-                status: Error
-                message: You are not authorized to upload files for this aircraft
+              examples:
+                notOwned:
+                  summary: The aircraft does not exist or the user does not own it
+                  value:
+                    status: Error
+                    message: You are not authorized to access this resource
+                noPermission:
+                  summary: The token lacks engine_data_upload
+                  value:
+                    status: Error
+                    message: This API token does not allow engine data uploads
+                notCovered:
+                  summary: The user owns the aircraft but the token does not cover it
+                  value:
+                    status: Error
+                    message: You are not authorized to upload files for this aircraft
         '404':
           $ref: '#/components/responses/UploadTokenNotFound'
         '500':
@@ -323,6 +336,10 @@ paths:
         comments, without checking their format. No other field is read: anything else
         sent is ignored and not stored. Each call creates a new image set; a retried
         request is not detected.
+
+        Savvy records the token's name on the image set and shows it to the owner and
+        to Savvy's analysts as "Uploaded via". The name is copied, so it stays if the
+        token is revoked later. It is shown as a token's name, not a verified company.
       requestBody:
         required: true
         content:
@@ -465,6 +482,15 @@ paths:
                   value:
                     error: invalid_status
                     message: "Image set is not in_progress. Cannot upload images."
+        '500':
+          description: Savvy could not create the upload URL. Try again later.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: validation_error
+                message: Failed to generate upload URL
 
   /api/borescope/request-analysis/:
     post:
@@ -475,8 +501,10 @@ paths:
         Transitions the image set status from `in_progress` to `analysis_requested` and creates a support ticket.
         Needs the `borescope_analysis` permission.
 
-        The ticket belongs to the aircraft's owner. When the user is not the owner, the
-        ticket's first post starts with "Analysis requested by" and the user's name.
+        The ticket belongs to the aircraft's owner. Its first post is `body`, preceded
+        by "Analysis requested by" and the user's name when the user is not the owner,
+        then, when the image set was created through this API, a line naming the token
+        that created it (`Images uploaded with the API token "…".`).
       requestBody:
         required: true
         content:
@@ -617,7 +645,11 @@ components:
 
     FileUploadStatus:
       type: string
-      description: Processing status of an uploaded file
+      description: >
+        Processing status of an uploaded file. `flight duplication` and
+        `creating flights timeout` contain spaces. `partial` is reserved and not
+        currently reported: a file in which only some flights could be read is
+        reported as `failure`.
       enum:
         - init
         - waiting_for_file_upload
@@ -629,7 +661,8 @@ components:
         - failure
         - timeout
         - success
-        - flight_duplication
+        - flight duplication
+        - creating flights timeout
         - partial
 
     BorescopeImageSet:
