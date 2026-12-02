@@ -196,6 +196,8 @@ The V2 Upload API provides a more robust upload mechanism using S3 presigned URL
 
 To request an upload URL, make a POST request to the following endpoint. Only aircraft the user owns are accepted.
 
+Engine monitor files from twins need nothing extra. When one monitor records both engines, Savvy works out which readings belong to which engine from the file itself. When each engine has its own monitor, upload each file the same way.
+
 ```bash
 curl -X POST https://apps.savvyaviation.com/request_upload_url/AIRCRAFT_ID/ --form "token=YOUR_API_TOKEN" --form "filename=U130214.JPI"
 ```
@@ -305,6 +307,10 @@ The borescope inspection workflow follows a 12-view per cylinder protocol:
 
 Every borescope endpoint takes a POST, with fields either form-encoded or in a JSON body (`Content-Type: application/json`). The token goes in the `token` field. Steps 2 to 4 need a token with the `borescope_upload` permission, and step 6 needs `borescope_analysis`. The token must cover the aircraft.
 
+#### Twins
+
+An image set holds the images of one engine. For a twin, create one image set per engine and give each its [`engine_position`](#3-create-borescope-image-set). Number each engine's cylinders from 1 to the engine's cylinder count: the right engine's cylinders are 1 to 6 in the right engine's image set, not 7 to 12. The image set's engine position is what tells the two engines' cylinders apart.
+
 ### 1. Get User's Aircraft
 
 Use the existing [Get Aircraft](#get-aircraft-endpoint) endpoint with `include_shared=true` to retrieve every aircraft the authenticated user can upload borescope images to. That includes aircraft shared with them as a co-owner or through their service center, not just aircraft they own.
@@ -332,6 +338,7 @@ curl -X POST https://apps.savvyaviation.com/api/borescope/image-sets/ \
       "bis_id": 42,
       "date": "2025-06-15T10:30:00.123456+00:00",
       "title": "Borescope Inspection - 2025-06-15 - 1523.4 hrs",
+      "engine_position": "single",
       "status": "in_progress",
       "images": [
         {
@@ -350,6 +357,7 @@ curl -X POST https://apps.savvyaviation.com/api/borescope/image-sets/ \
 | `bis_id` | The image set's ID. |
 | `date` | When the image set was created (ISO 8601). |
 | `title` | The image set's name in Savvy. Sets created through this API are named from the inspection date and Hobbs hours (see [Create Borescope Image Set](#3-create-borescope-image-set)). |
+| `engine_position` | Which engine the images are of: one of the [engine positions](#engine-positions). Image sets created in the Savvy web app carry one too. |
 | `status` | See the statuses below. |
 | `images` | The images uploaded so far. `view_slug` is one of the [borescope views](#borescope-views). |
 
@@ -380,8 +388,19 @@ Initialize a new borescope image set for an aircraft.
 |---|---|
 | `inspection_date` | Date of the inspection (ISO 8601 format) |
 | `hobbs_hours` | Hobbs meter reading at time of inspection |
+| `engine_position` | Which engine the images are of: one of the [engine positions](#engine-positions) below. Defaults to `single` when omitted or empty. Any other value is refused with 400 `validation_error`. |
 
-Savvy names the image set from these two fields, for example "Borescope Inspection - 2025-06-15 - 1523.4 hrs", or "Borescope Inspection" when neither is sent. Both values are also kept as text in the image set's comments. Savvy does not check their format.
+#### Engine positions
+
+| Value | Use for |
+|---|---|
+| `single` | A single-engine aircraft. |
+| `left` | The left engine of a conventional twin. |
+| `right` | The right engine of a conventional twin. |
+| `front` | The front engine of a centerline (push-pull) twin, such as a Cessna 337. |
+| `rear` | The rear engine of a centerline (push-pull) twin. |
+
+Savvy names the image set from the inspection date and Hobbs hours, for example "Borescope Inspection - 2025-06-15 - 1523.4 hrs", or "Borescope Inspection" when neither is sent. Both values are also kept as text in the image set's comments. Savvy does not check their format.
 
 The endpoint reads no other fields. Anything else you send (for example a title, Tach hours, a cylinder count, notes, who submitted it, or a client-side ID) is ignored and not stored. Each call creates a new image set: Savvy does not detect a retried request, so if a call may have succeeded, list the image sets before creating another.
 
@@ -392,7 +411,8 @@ curl -X POST https://apps.savvyaviation.com/api/borescope/create-image-set/ \
   --form "token=YOUR_API_TOKEN" \
   --form "aircraft_id=AIRCRAFT_ID" \
   --form "inspection_date=2025-06-15" \
-  --form "hobbs_hours=1523.4"
+  --form "hobbs_hours=1523.4" \
+  --form "engine_position=left"
 ```
 
 **Response:**
@@ -412,6 +432,8 @@ Request a pre-signed S3 URL for uploading a specific borescope image. The image 
 If an image already exists for the given `cylinder` and `view` combination, the endpoint returns an error. To overwrite an existing image, set `force` to `true`. The `other` view is exempt from this check — multiple "other" images can be uploaded per cylinder without using `force`.
 
 See [Borescope Views](#borescope-views) for the list of valid `view` values.
+
+`cylinder` is the cylinder's number on its own engine, from 1 to the engine's cylinder count (see [Twins](#twins)). When Savvy knows how many cylinders the aircraft's engines have, a higher number is refused with 400 `validation_error`, for example "cylinder must be at most 6, the number of cylinders on each engine of this aircraft".
 
 ```bash
 curl -X POST https://apps.savvyaviation.com/api/borescope/request-upload-url/ \

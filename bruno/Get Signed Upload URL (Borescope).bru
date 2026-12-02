@@ -35,7 +35,9 @@ docs {
     
     Parameters:
     - bis_id: The borescope image set ID (integer, from Create Borescope Image Set)
-    - cylinder: Cylinder number (1-n based on engine)
+    - cylinder: The cylinder's number on its own engine, 1 to the engine's cylinder count.
+      A twin's second engine starts from 1 again, in its own image set. When Savvy knows
+      the cylinder count, a higher number returns a 400 "validation_error".
     - view: One of the 12 standardized borescope view slugs (e.g. piston-crown, exhaust-valve-head)
     - filename: Desired filename for the image
     - content_type: MIME type (typically image/jpeg)
