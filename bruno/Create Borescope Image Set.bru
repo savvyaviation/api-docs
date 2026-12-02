@@ -15,6 +15,7 @@ body:form-urlencoded {
   aircraft_id: {{aircraft_id}}
   inspection_date: {{inspection_date}}
   ~hobbs_hours: {{hobbs_hours}}
+  ~engine_position: left
 }
 
 vars:pre-request {
@@ -28,7 +29,9 @@ docs {
     Create a new borescope image set. The token needs the borescope_upload permission
     and must cover the aircraft.
 
-    Optional fields: inspection_date and hobbs_hours. Savvy names the image set from them.
+    Optional fields: inspection_date and hobbs_hours, which Savvy names the image set
+    from, and engine_position: single (the default), left, right, front or rear. For a
+    twin, create one image set per engine and number each engine's cylinders from 1.
     No other field is read. Each call creates a new image set.
 
     Savvy records the token's name on the image set and shows it to the owner and

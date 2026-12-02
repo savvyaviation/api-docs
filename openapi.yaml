@@ -331,6 +331,9 @@ paths:
         Initialize a new borescope image set for an aircraft. Needs the `borescope_upload`
         permission.
 
+        An image set holds one engine's images. For a twin, create one per engine and
+        give each its `engine_position`; number each engine's cylinders from 1.
+
         Savvy names the image set from `inspection_date` and `hobbs_hours` (for example
         "Borescope Inspection - 2025-06-15 - 1523.4 hrs") and keeps both as text in its
         comments, without checking their format. No other field is read: anything else
@@ -361,6 +364,8 @@ paths:
                 hobbs_hours:
                   type: number
                   description: Hobbs meter reading at time of inspection
+                engine_position:
+                  $ref: '#/components/schemas/EnginePosition'
       responses:
         '200':
           description: Image set created
@@ -410,7 +415,11 @@ paths:
                   description: Borescope image set ID
                 cylinder:
                   type: integer
-                  description: Cylinder number (1-n based on engine)
+                  description: >
+                    The cylinder's number on its own engine, from 1 to the engine's cylinder
+                    count. A twin's second engine is numbered from 1 again, in its own image
+                    set. When Savvy knows the aircraft's cylinder count, a higher number is
+                    refused with 400 `validation_error`.
                 view:
                   type: string
                   description: Borescope view slug
@@ -681,6 +690,8 @@ components:
             The image set's name in Savvy. Sets created through the API are named from the
             inspection date and Hobbs hours.
           example: Borescope Inspection - 2025-06-15 - 1523.4 hrs
+        engine_position:
+          $ref: '#/components/schemas/EnginePosition'
         status:
           type: string
           enum: [in_progress, analysis_requested, report_sent]
@@ -689,6 +700,16 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/BorescopeImage'
+
+    EnginePosition:
+      type: string
+      enum: [single, left, right, front, rear]
+      default: single
+      description: >
+        Which engine an image set's images are of. `single` for a single-engine aircraft;
+        `left` and `right` for a conventional twin; `front` and `rear` for a centerline
+        (push-pull) twin. On create, omitted or empty means `single`, and any other value
+        is refused with 400 `validation_error`.
 
     BorescopeImage:
       type: object
